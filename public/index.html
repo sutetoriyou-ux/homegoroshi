@@ -281,6 +281,22 @@
       100% { transform: translateY(100vh) rotate(720deg); opacity: 0; }
     }
 
+    /* ── 音声ボタン ── */
+    #btn-sound {
+      background: rgba(255, 110, 180, 0.12);
+      color: var(--text);
+      font-size: 1.3rem;
+      padding: 0.5rem 0.9rem;
+      border: 2px solid var(--pink-light);
+      line-height: 1;
+    }
+    #btn-sound:hover { transform: scale(1.08); background: rgba(255,110,180,0.22); }
+    #btn-sound.muted {
+      background: rgba(200,200,200,0.15);
+      border-color: #ddd;
+      color: #bbb;
+    }
+
     /* レスポンシブ */
     @media (max-width: 400px) {
       .card { padding: 1.8rem 1.2rem; border-radius: 2rem; }
@@ -412,6 +428,7 @@
   <div class="btn-row">
     <button id="btn-start">▶ スタート</button>
     <button id="btn-reset">↺ リセット</button>
+    <button id="btn-sound" title="音声オン/オフ">🔊</button>
   </div>
 
   <!-- 完了メッセージ -->
@@ -432,6 +449,7 @@
   const timerEl    = document.getElementById('timer');
   const startBtn   = document.getElementById('btn-start');
   const resetBtn   = document.getElementById('btn-reset');
+  const soundBtn   = document.getElementById('btn-sound');
   const circle     = document.getElementById('progress-circle');
   const cellWrap   = document.getElementById('cell-wrap');
   const banner     = document.getElementById('sabori-banner');
@@ -440,6 +458,213 @@
   const resultBox  = document.getElementById('result-box');
   const resultText = document.getElementById('result-text');
   const confetti   = document.getElementById('confetti-wrap');
+
+  // ── Web Audio Engine ──────────────────────────────────
+  let audioCtx = null;
+  let soundOn = true;
+  let cryNodes = [];
+
+  function getCtx() {
+    if (!audioCtx) {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    }
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    return audioCtx;
+  }
+
+  soundBtn.addEventListener('click', () => {
+    soundOn = !soundOn;
+    soundBtn.textContent = soundOn ? '🔊' : '🔇';
+    soundBtn.classList.toggle('muted', !soundOn);
+    if (!soundOn) stopCrySound();
+  });
+
+  // 泣き声・怖い音
+  function startCrySound() {
+    if (!soundOn) return;
+    stopCrySound();
+    const ctx = getCtx();
+    const t = ctx.currentTime;
+
+    const out = ctx.createGain();
+    out.gain.setValueAtTime(0, t);
+    out.gain.linearRampToValueAtTime(0.45, t + 0.3);
+    out.connect(ctx.destination);
+
+    // 泣き声ワイル：ピッチLFOで揺れる
+    const wail = ctx.createOscillator();
+    wail.type = 'sine';
+    wail.frequency.setValueAtTime(290, t);
+
+    const pitchLfo = ctx.createOscillator();
+    const pitchLfoGain = ctx.createGain();
+    pitchLfo.type = 'sine';
+    pitchLfo.frequency.setValueAtTime(2.8, t);
+    pitchLfoGain.gain.setValueAtTime(70, t);
+    pitchLfo.connect(pitchLfoGain);
+    pitchLfoGain.connect(wail.frequency);
+
+    // しゃくりあげ：振幅LFO
+    const sobLfo = ctx.createOscillator();
+    const sobLfoGain = ctx.createGain();
+    const wailGain = ctx.createGain();
+    sobLfo.type = 'sine';
+    sobLfo.frequency.setValueAtTime(1.8, t);
+    sobLfoGain.gain.setValueAtTime(0.28, t);
+    wailGain.gain.setValueAtTime(0.38, t);
+    sobLfo.connect(sobLfoGain);
+    sobLfoGain.connect(wailGain.gain);
+    wail.connect(wailGain);
+    wailGain.connect(out);
+
+    // 低音ドローン（怖さ演出）
+    const drone = ctx.createOscillator();
+    const droneGain = ctx.createGain();
+    const droneFilter = ctx.createBiquadFilter();
+    drone.type = 'sawtooth';
+    drone.frequency.setValueAtTime(55, t);
+    droneGain.gain.setValueAtTime(0.18, t);
+    droneFilter.type = 'lowpass';
+    droneFilter.frequency.setValueAtTime(160, t);
+    drone.connect(droneGain);
+    droneGain.connect(droneFilter);
+    droneFilter.connect(out);
+
+    // 不協和音（ざらついたテクスチャ）
+    const dis = ctx.createOscillator();
+    const disGain = ctx.createGain();
+    const disFilter = ctx.createBiquadFilter();
+    dis.type = 'square';
+    dis.frequency.setValueAtTime(296, t); // D4 — wailと半音差で不協和
+    disGain.gain.setValueAtTime(0.04, t);
+    disFilter.type = 'bandpass';
+    disFilter.frequency.setValueAtTime(380, t);
+    disFilter.Q.setValueAtTime(3, t);
+    dis.connect(disGain);
+    disGain.connect(disFilter);
+    disFilter.connect(out);
+
+    // フィルタードノイズでしゃくり感
+    const bufferSize = ctx.sampleRate * 2;
+    const noiseBuffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const noiseData = noiseBuffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) noiseData[i] = Math.random() * 2 - 1;
+    const noise = ctx.createBufferSource();
+    noise.buffer = noiseBuffer;
+    noise.loop = true;
+    const noiseFilter = ctx.createBiquadFilter();
+    const noiseGain = ctx.createGain();
+    noiseFilter.type = 'bandpass';
+    noiseFilter.frequency.setValueAtTime(600, t);
+    noiseFilter.Q.setValueAtTime(1.5, t);
+    noiseGain.gain.setValueAtTime(0.06, t);
+    noise.connect(noiseFilter);
+    noiseFilter.connect(noiseGain);
+    noiseGain.connect(out);
+
+    wail.start(t); pitchLfo.start(t); sobLfo.start(t);
+    drone.start(t); dis.start(t); noise.start(t);
+
+    cryNodes = [wail, pitchLfo, sobLfo, drone, dis, noise];
+  }
+
+  function stopCrySound() {
+    if (!audioCtx) return;
+    const t = audioCtx.currentTime;
+    cryNodes.forEach(n => { try { n.stop(t + 0.15); } catch(e) {} });
+    cryNodes = [];
+  }
+
+  // 癒しの音楽（完了時）
+  function playHealingMusic() {
+    if (!soundOn) return;
+    const ctx = getCtx();
+    const t = ctx.currentTime;
+
+    const out = ctx.createGain();
+    out.gain.setValueAtTime(0, t);
+    out.gain.linearRampToValueAtTime(0.55, t + 0.8);
+    out.gain.setValueAtTime(0.55, t + 10);
+    out.gain.linearRampToValueAtTime(0, t + 13);
+    out.connect(ctx.destination);
+
+    // シンプルなディレイ（残響感）
+    const delay = ctx.createDelay(0.6);
+    delay.delayTime.setValueAtTime(0.38, t);
+    const delayFb = ctx.createGain();
+    delayFb.gain.setValueAtTime(0.32, t);
+    delay.connect(delayFb);
+    delayFb.connect(delay);
+    delayFb.connect(out);
+
+    function bell(freq, start, dur, vol = 0.45) {
+      // 基音
+      const o1 = ctx.createOscillator();
+      const g1 = ctx.createGain();
+      o1.type = 'sine';
+      o1.frequency.setValueAtTime(freq, start);
+      g1.gain.setValueAtTime(0, start);
+      g1.gain.linearRampToValueAtTime(vol, start + 0.025);
+      g1.gain.exponentialRampToValueAtTime(0.001, start + dur);
+      o1.connect(g1); g1.connect(out); g1.connect(delay);
+      o1.start(start); o1.stop(start + dur + 0.1);
+
+      // 倍音（ベル感）
+      const o2 = ctx.createOscillator();
+      const g2 = ctx.createGain();
+      o2.type = 'sine';
+      o2.frequency.setValueAtTime(freq * 2.76, start);
+      g2.gain.setValueAtTime(0, start);
+      g2.gain.linearRampToValueAtTime(vol * 0.18, start + 0.02);
+      g2.gain.exponentialRampToValueAtTime(0.001, start + dur * 0.6);
+      o2.connect(g2); g2.connect(out);
+      o2.start(start); o2.stop(start + dur + 0.1);
+    }
+
+    function pad(freqs, start, dur) {
+      freqs.forEach(freq => {
+        const o = ctx.createOscillator();
+        const g = ctx.createGain();
+        o.type = 'sine';
+        o.frequency.setValueAtTime(freq, start);
+        g.gain.setValueAtTime(0, start);
+        g.gain.linearRampToValueAtTime(0.07, start + 1.0);
+        g.gain.setValueAtTime(0.07, start + dur - 1.0);
+        g.gain.linearRampToValueAtTime(0, start + dur);
+        o.connect(g); g.connect(out);
+        o.start(start); o.stop(start + dur + 0.1);
+      });
+    }
+
+    // Cメジャー ペンタトニック旋律
+    const C4=261.6, E4=329.6, G4=392, A4=440, C5=523.3, E5=659.3, G5=784;
+
+    const melody = [
+      [C4, 0.0, 0.7],
+      [E4, 0.6, 0.7],
+      [G4, 1.2, 0.7],
+      [C5, 1.8, 0.9],
+      [E5, 2.7, 0.7],
+      [G5, 3.4, 1.1],
+      [E5, 4.5, 0.6],
+      [C5, 5.1, 0.6],
+      [G4, 5.7, 0.5],
+      [A4, 6.2, 0.5],
+      [C5, 6.7, 0.5],
+      [E5, 7.2, 0.5],
+      [C5, 7.7, 0.7],
+      [G4, 8.4, 0.6],
+      [E4, 9.0, 0.6],
+      [C5, 9.6, 2.5],
+    ];
+
+    melody.forEach(([freq, s, d]) => bell(freq, t + s, d));
+
+    // パッドコード（背景）
+    pad([C4 * 0.5, C4, E4, G4], t,       7);
+    pad([A4 * 0.5, C4, E4, A4], t + 5,   7);
+  }
+  // ─────────────────────────────────────────────────────
 
   const CIRCUMFERENCE = 2 * Math.PI * 90; // ≈565.5
 
@@ -543,6 +768,7 @@
     confetti.innerHTML = '';
     timerEl.classList.remove('warning');
     circle.style.strokeDashoffset = 0;
+    stopCrySound();
   });
 
   /* ── サボり検知 ── */
@@ -555,7 +781,9 @@
       banner.classList.add('show');
       setFace('cry');
       clearTimeout(saboriTimeout);
+      startCrySound();
     } else {
+      stopCrySound();
       saboriTimeout = setTimeout(() => {
         banner.classList.remove('show');
         setFace('normal');
@@ -571,10 +799,12 @@
     banner.classList.add('show');
     setFace('cry');
     clearTimeout(saboriTimeout);
+    startCrySound();
   });
 
   window.addEventListener('focus', () => {
     if (!running) return;
+    stopCrySound();
     saboriTimeout = setTimeout(() => {
       banner.classList.remove('show');
       setFace('normal');
@@ -585,7 +815,9 @@
   async function onComplete() {
     setFace('done');
     banner.classList.remove('show');
+    stopCrySound();
     launchConfetti();
+    playHealingMusic();
 
     resultBox.classList.add('show');
     resultText.innerHTML = '<span class="loading-dots">褒め殺し文を生成中</span>';
